@@ -15,8 +15,8 @@ export const config = {
     customPairingCode: 'REI00BOT'
   },
   owners: [
-    '104467110334576@lid',
-    '201208165133'
+    '',
+    ''
   ],
   prefixes: ['.', '!', '/'],
   wakeWords: ['rei', 'ري'],
