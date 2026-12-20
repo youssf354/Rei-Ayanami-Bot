@@ -1,17 +1,31 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import Database from 'better-sqlite3'
+import { DatabaseSync } from 'node:sqlite'
 import { BufferJSON, initAuthCreds, proto } from '@whiskeysockets/baileys'
+
+function runInTransaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (err) {
+    try { db.exec('ROLLBACK') } catch {}
+    throw err
+  }
+}
 
 export function createAuthStore(dbPath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true })
-  const db = new Database(dbPath)
+  const db = new DatabaseSync(dbPath)
 
-  db.pragma('journal_mode = WAL')
-  db.pragma('synchronous = NORMAL')
-  db.pragma('temp_store = MEMORY')
-  db.pragma('cache_size = -16000')
-  db.pragma('busy_timeout = 5000')
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16000;
+    PRAGMA busy_timeout = 5000;
+  `)
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -53,7 +67,7 @@ export function createAuthStore(dbPath) {
     },
     deleteAuthSession(sessionId) {
       const info = stmts.delSession.run(String(sessionId))
-      return info.changes > 0
+      return Number(info.changes) > 0
     },
     writeRawKey(sessionId, keyId, rawJsonString) {
       stmts.set.run(String(sessionId), String(keyId), rawJsonString, Date.now())
@@ -61,12 +75,11 @@ export function createAuthStore(dbPath) {
     writeRawKeysBatch(sessionId, entries) {
       const sid = String(sessionId)
       const now = Date.now()
-      const runBatch = db.transaction((items) => {
-        for (const [keyId, raw] of items) {
+      runInTransaction(db, () => {
+        for (const [keyId, raw] of entries) {
           stmts.set.run(sid, keyId, raw, now)
         }
       })
-      runBatch(entries)
     },
     useSQLiteAuthState(sessionId) {
       const sid = String(sessionId)
@@ -88,20 +101,22 @@ export function createAuthStore(dbPath) {
 
       const creds = readData('creds') || initAuthCreds()
 
-      const applyKeyBatch = db.transaction((data) => {
+      const applyKeyBatch = (data) => {
         const now = Date.now()
-        for (const category in data) {
-          for (const id in data[category]) {
-            const value = data[category][id]
-            const keyId = `${category}-${id}`
-            if (value) {
-              stmts.set.run(sid, keyId, JSON.stringify(value, BufferJSON.replacer), now)
-            } else {
-              stmts.del.run(sid, keyId)
+        runInTransaction(db, () => {
+          for (const category in data) {
+            for (const id in data[category]) {
+              const value = data[category][id]
+              const keyId = `${category}-${id}`
+              if (value) {
+                stmts.set.run(sid, keyId, JSON.stringify(value, BufferJSON.replacer), now)
+              } else {
+                stmts.del.run(sid, keyId)
+              }
             }
           }
-        }
-      })
+        })
+      }
 
       return {
         state: {
